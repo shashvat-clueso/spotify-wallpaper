@@ -345,6 +345,8 @@ extension AppDelegate {
             "shareFormat": shareCard.format.rawValue,
             "keepHistory": history.enabled,
             "historyCount": history.entries.count,
+            "historyKeep": history.maxEntries,
+            "historyGIFSongs": history.gifSongs,
             "autoUpdate": updater.automatic,
             "version": updater.currentVersion,
             "updateStatus": updater.status ?? "",
@@ -378,6 +380,8 @@ extension AppDelegate {
         case "wallpaperControls": engine.controlsEnabled = on
         case "shareFormat": if let raw = value as? String, let f = ShareCard.Format(rawValue: raw) { shareCard.format = f }
         case "keepHistory": history.enabled = on
+        case "historyKeep": if let n = (value as? NSNumber)?.intValue, HistoryStore.keepChoices.contains(n) { history.load(); history.maxEntries = n }
+        case "historyGIFSongs": if let n = (value as? NSNumber)?.intValue, HistoryStore.gifChoices.contains(n) { history.gifSongs = n }
         case "autoUpdate":
             updater.automatic = on
             if on { Task { await updater.check(userInitiated: false) } }

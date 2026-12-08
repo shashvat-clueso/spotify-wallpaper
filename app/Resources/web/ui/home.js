@@ -1105,6 +1105,8 @@ function renderSettings() {
     card("History", [
       row("Keep a history of wallpapers", `${v.historyCount ?? 0} wallpaper${v.historyCount === 1 ? "" : "s"} saved.`, tg("keepHistory", "Keep a history"),
         btn("openHistory", "Open History Wall") + btn("clearHistory", "Clear History…", "danger")),
+      row("Wallpapers to keep", "Older wallpapers are deleted to save space.", seg("historyKeep", [[50, "50"], [100, "100"], [250, "250"], [500, "500"]])),
+      row("Songs in a GIF", "A GIF export uses the newest songs you selected.", seg("historyGIFSongs", [[10, "10"], [20, "20"], [50, "50"]])),
     ]),
     card("Templates", [
       row("Your templates", "Templates you make or install live in a folder you can edit.", "",
@@ -1142,7 +1144,7 @@ $("prefs").addEventListener("click", (e) => {
     if (item) item.enabled = enabled;
     post({ type: "setting", key: "musicSite", value: { host: site.dataset.site, enabled } });
   } else if (sg) {
-    const key = sg.parentElement.dataset.seg, raw = sg.dataset.val, val = key === "refreshRate" ? +raw : raw;
+    const key = sg.parentElement.dataset.seg, raw = sg.dataset.val, val = ["refreshRate", "historyKeep", "historyGIFSongs"].includes(key) ? +raw : raw;
     S.settings[key] = val; setSeg(sg.parentElement, (b) => b === sg);
     post({ type: "setting", key, value: val });
   } else if (a) post({ type: "settingAction", action: a.dataset.act });

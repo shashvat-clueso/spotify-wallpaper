@@ -2,6 +2,18 @@
 
 All notable changes to Lirica. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Changed
+- **History keeps the last 100 wallpapers** by default (Settings › History: 50, 100, 250 or 500). Older ones are
+  deleted, including on the first launch after updating.
+- **GIF exports use the newest 20 songs** you selected (Settings › History: 10, 20 or 50).
+- History pictures are saved smaller (960 px, thumbnails 360 px), about 60% less disk per wallpaper.
+
+### Fixed
+- History no longer saves a new copy every time playback bounces between songs. A song left within 15 seconds is
+  dropped, and coming back to a song within 10 minutes reuses its entry.
+
 ## 1.7.3 — 2026-10-16
 
 ### Added

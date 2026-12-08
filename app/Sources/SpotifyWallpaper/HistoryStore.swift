@@ -2,7 +2,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// One saved wallpaper: History/<YYYY-MM>/<id>.jpg (≤1280 px), <id>-thumb.jpg (≤480 px) and <id>.json.
+/// One saved wallpaper: History/<YYYY-MM>/<id>.jpg (≤960 px), <id>-thumb.jpg (≤360 px) and <id>.json.
 struct HistoryEntry {
     var id: String       // file stem, e.g. 20261007-213455-120-4uLU6hMCjMI75M1A2tKUQC
     var month: String    // YYYY-MM, the folder
@@ -52,22 +52,19 @@ struct HistoryEntry {
 
 /// The listening history wall: one wallpaper per song (and per template change), newest last.
 /// A still re-rendered during the same play (lyrics arrived, settings tweaked, focus ended) replaces that
-/// play's entry instead of adding one. Files are written off the main thread, in order.
+/// play's entry instead of adding one; so does coming back to a song within a few minutes, and a song left
+/// within seconds is dropped. Files are written off the main thread, in order.
 @MainActor
 final class HistoryStore {
-    let maxEntries: Int
     let dir: URL
     private(set) var entries: [HistoryEntry] = []
     private var loaded = false
-    /// The play the latest entry belongs to; a different track or template starts a new entry.
-    private var current: (trackID: String, templateID: String, entryID: String)?
+    /// The entry the playing song is drawing into.
+    private var currentID: String?
     private let io = DispatchQueue(label: "SpotifyWallpaper.history")
     var onChange: (() -> Void)?
 
-    init(dir: URL, maxEntries: Int = 2000) {
-        self.dir = dir
-        self.maxEntries = maxEntries
-    }
+    init(dir: URL) { self.dir = dir }
 
     convenience init(paths: Paths) { self.init(dir: Self.directory(paths)) }
 
@@ -78,10 +75,35 @@ final class HistoryStore {
         set { UserDefaults.standard.set(newValue, forKey: "keepHistory") }
     }
 
+    static let keepChoices = [50, 100, 250, 500]
+    static let gifChoices = [10, 20, 50]
+
+    /// How many wallpapers the History Wall keeps; older ones are deleted.
+    var maxEntries: Int {
+        get { Self.stored("historyKeep", default: 100, choices: Self.keepChoices) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "historyKeep")
+            prune()
+            onChange?()
+        }
+    }
+
+    /// How many of the newest selected songs a GIF export uses.
+    var gifSongs: Int {
+        get { Self.stored("historyGIFSongs", default: 20, choices: Self.gifChoices) }
+        set { UserDefaults.standard.set(newValue, forKey: "historyGIFSongs") }
+    }
+
+    private static func stored(_ key: String, default value: Int, choices: [Int]) -> Int {
+        let n = UserDefaults.standard.integer(forKey: key)
+        return choices.contains(n) ? n : value
+    }
+
     func load() {
         guard !loaded else { return }
         loaded = true
         entries = Self.scan(dir)
+        prune()
     }
 
     nonisolated static func scan(_ dir: URL) -> [HistoryEntry] {
@@ -101,14 +123,50 @@ final class HistoryStore {
     func imageURL(_ e: HistoryEntry) -> URL { dir.appendingPathComponent(e.month).appendingPathComponent(e.id + ".jpg") }
     func thumbURL(_ e: HistoryEntry) -> URL { dir.appendingPathComponent(e.month).appendingPathComponent(e.id + "-thumb.jpg") }
 
+    /// A play shorter than this was a skip (or the player flickering between tracks), not a listen: the next
+    /// song takes its slot instead of adding one.
+    nonisolated static let minPlaySeconds: Double = 15
+    /// Coming back to a song within this window (skipping back, a player bouncing A→B→A) reuses its slot.
+    nonisolated static let replayWindowSeconds: Double = 10 * 60
+
+    struct Slot: Equatable {
+        var reuse: String?  // replace this entry's picture; nil starts a new entry
+        var drop: String?   // the previous entry was too short to count: delete it
+    }
+
+    /// Where a finished still goes. Pure, for tests.
+    nonisolated static func slot(trackID: String, templateID: String, now: Double, current: String?,
+                                 entries: [HistoryEntry]) -> Slot {
+        let cur = current.flatMap { id in entries.last { $0.id == id } }
+        if let c = cur, c.trackID == trackID, c.templateID == templateID { return Slot(reuse: c.id, drop: nil) }
+        let skipped = cur.flatMap { now - $0.timestamp < minPlaySeconds * 1000 ? $0.id : nil }
+        let recent = entries.last { $0.trackID == trackID && $0.templateID == templateID && $0.id != cur?.id }
+            .flatMap { now - $0.timestamp < replayWindowSeconds * 1000 ? $0.id : nil }
+        return Slot(reuse: recent, drop: skipped)
+    }
+
+    /// Entries deleted while their files were still being written; their write completion must not re-add them.
+    private var dropped: Set<String> = []
+
+    private func drop(_ id: String) {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        let gone = entries.remove(at: i)
+        dropped.insert(id)
+        let dir = dir
+        io.async { Self.remove([gone], in: dir) }
+    }
+
     /// Called with each finished still for the primary screen.
     func record(_ jpeg: Data, track: Track, templateID: String, colors: [String: Any]) {
         guard enabled, track.id != "sample" else { return }
         load()
         let now = Date()
         var entry: HistoryEntry
-        if let c = current, c.trackID == track.id, c.templateID == templateID, let i = entries.firstIndex(where: { $0.id == c.entryID }) {
-            entry = entries[i]  // same play: replace the picture, keep the slot
+        let slot = Self.slot(trackID: track.id, templateID: templateID, now: now.timeIntervalSince1970 * 1000,
+                             current: currentID, entries: entries)
+        if let gone = slot.drop { drop(gone) }
+        if let id = slot.reuse, let i = entries.firstIndex(where: { $0.id == id }) {
+            entry = entries[i]  // same play (or a quick return to it): replace the picture, keep the slot
             entry.colors = colors
         } else {
             let stamp = Self.stampFormatter.string(from: now)
@@ -116,13 +174,13 @@ final class HistoryStore {
             entry = HistoryEntry(id: "\(stamp)-\(safe)", month: String(stamp.prefix(4) + "-" + stamp.dropFirst(4).prefix(2)),
                                  track: track, templateID: templateID, timestamp: now.timeIntervalSince1970 * 1000, colors: colors)
         }
-        current = (track.id, templateID, entry.id)
+        currentID = entry.id
         let folder = dir.appendingPathComponent(entry.month), snapshot = entry
         io.async { [weak self] in
             guard let (w, h) = Self.write(jpeg, entry: snapshot, folder: folder) else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, !self.dropped.contains(snapshot.id) else { return }
                     var e = snapshot
                     (e.width, e.height) = (w, h)
                     if let i = self.entries.firstIndex(where: { $0.id == e.id }) { self.entries[i] = e } else { self.entries.append(e) }
@@ -133,10 +191,14 @@ final class HistoryStore {
         }
     }
 
+    /// Saved sizes, longest side: big enough for the History Wall, contact-sheet tiles and 960 px GIFs.
+    nonisolated static let imagePixels = 960
+    nonisolated static let thumbPixels = 360
+
     /// Writes the downscaled picture, its thumbnail and the metadata. Returns the picture's pixel size.
     nonisolated static func write(_ jpeg: Data, entry: HistoryEntry, folder: URL) -> (Int, Int)? {
-        guard let big = downscale(jpeg, maxPixels: 1280), let small = downscale(jpeg, maxPixels: 480),
-              let bigData = encodeJPEG(big, quality: 0.85), let smallData = encodeJPEG(small, quality: 0.8) else { return nil }
+        guard let big = downscale(jpeg, maxPixels: imagePixels), let small = downscale(jpeg, maxPixels: thumbPixels),
+              let bigData = encodeJPEG(big, quality: 0.75), let smallData = encodeJPEG(small, quality: 0.7) else { return nil }
         var e = entry
         (e.width, e.height) = (big.width, big.height)
         do {
@@ -153,7 +215,7 @@ final class HistoryStore {
     }
 
     private func prune() {
-        guard entries.count > maxEntries else { return }
+        guard loaded, entries.count > maxEntries else { return }
         let old = Array(entries.prefix(entries.count - maxEntries))
         entries.removeFirst(old.count)
         let dir = dir
@@ -171,7 +233,7 @@ final class HistoryStore {
 
     func clear() {
         entries.removeAll()
-        current = nil
+        currentID = nil
         let dir = dir
         io.async { try? FileManager.default.removeItem(at: dir) }
         onChange?()

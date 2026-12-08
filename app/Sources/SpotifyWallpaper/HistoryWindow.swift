@@ -63,6 +63,7 @@ final class HistoryBridge {
         let items = picked.map { e in
             HistoryExport.Item(image: history.imageURL(e), title: e.title, subtitle: "\(e.artist) · \(df.string(from: e.date))")
         }
+        let gifSongs = history.gifSongs  // a GIF shows only the newest songs of the selection
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             MainActor.assumeIsolated {
@@ -71,7 +72,7 @@ final class HistoryBridge {
                 self.send(["type": "busy", "text": gif ? "Making GIF…" : "Making contact sheet…"])
                 Task {
                     let data = await Task.detached {
-                        gif ? HistoryExport.gif(items.map(\.image)) : HistoryExport.contactSheet(items, heading: heading)
+                        gif ? HistoryExport.gif(items.suffix(gifSongs).map(\.image)) : HistoryExport.contactSheet(items, heading: heading)
                     }.value
                     self.exporting = false
                     if let data, (try? data.write(to: url, options: .atomic)) != nil {
